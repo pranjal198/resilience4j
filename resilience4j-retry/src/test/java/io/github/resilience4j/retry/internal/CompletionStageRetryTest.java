@@ -27,6 +27,7 @@ import io.vavr.control.Try;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -100,6 +101,83 @@ class CompletionStageRetryTest {
 
         then(helloWorldService).should().returnHelloWorld();
         assertThat(result).isEqualTo("Hello world");
+    }
+
+    @Test
+    void shouldCompleteExceptionallyWhenSupplierThrowsDuringScheduledRetry() throws Exception {
+        HelloWorldException syncFailure = new HelloWorldException();
+        CountDownLatch secondAttemptStarted = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        Retry retry = Retry.of("id", RetryConfig.custom()
+            .maxAttempts(2)
+            .waitDuration(Duration.ofMillis(10))
+            .build());
+        Supplier<CompletionStage<String>> supplier = Retry.decorateCompletionStage(
+            retry,
+            scheduler,
+            () -> {
+                if (attempts.incrementAndGet() == 1) {
+                    return CompletableFuture.failedFuture(new HelloWorldException());
+                }
+                secondAttemptStarted.countDown();
+                throw syncFailure;
+            });
+
+        CompletableFuture<String> result = supplier.get().toCompletableFuture();
+
+        assertThat(secondAttemptStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS))
+            .isInstanceOf(ExecutionException.class)
+            .hasCause(syncFailure);
+    }
+
+    @Test
+    void shouldUseRemainingAttemptsWhenSupplierThrowsDuringScheduledRetry() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        Retry retry = Retry.of("id", RetryConfig.custom()
+            .maxAttempts(3)
+            .waitDuration(Duration.ofMillis(10))
+            .build());
+        Supplier<CompletionStage<String>> supplier = Retry.decorateCompletionStage(
+            retry,
+            scheduler,
+            () -> switch (attempts.incrementAndGet()) {
+                case 1 -> CompletableFuture.failedFuture(new HelloWorldException());
+                case 2 -> throw new HelloWorldException();
+                default -> completedFuture("Hello world");
+            });
+
+        String result = supplier.get().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        assertThat(result).isEqualTo("Hello world");
+        assertThat(attempts).hasValue(3);
+        assertThat(retry.getMetrics().getNumberOfSuccessfulCallsWithRetryAttempt()).isEqualTo(1);
+    }
+
+    @Test
+    void shouldCompleteExceptionallyWithoutRetryWhenSupplierThrowsErrorDuringScheduledRetry() {
+        Error error = new AssertionError("BAM!");
+        AtomicInteger attempts = new AtomicInteger();
+        Retry retry = Retry.of("id", RetryConfig.custom()
+            .maxAttempts(3)
+            .waitDuration(Duration.ofMillis(10))
+            .build());
+        Supplier<CompletionStage<String>> supplier = Retry.decorateCompletionStage(
+            retry,
+            scheduler,
+            () -> {
+                if (attempts.incrementAndGet() == 1) {
+                    return CompletableFuture.failedFuture(new HelloWorldException());
+                }
+                throw error;
+            });
+
+        CompletableFuture<String> result = supplier.get().toCompletableFuture();
+
+        assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS))
+            .isInstanceOf(ExecutionException.class)
+            .hasCause(error);
+        assertThat(attempts).hasValue(2);
     }
 
     @Test

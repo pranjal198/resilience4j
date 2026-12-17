@@ -217,4 +217,30 @@ class IntervalFunctionTest {
             expectedV = (long) (expectedV * 1.5);
         }
     }
+
+    @Test
+    void shouldRejectInvalidMultiplier() {
+        for (double multiplier : new double[]{-2, 0, Double.NaN, Double.POSITIVE_INFINITY}) {
+            assertThatThrownBy(() -> IntervalFunction.ofExponentialBackoff(100, multiplier)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> IntervalFunction.ofExponentialBackoff(100, multiplier, 1000)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> IntervalFunction.ofExponentialRandomBackoff(100L, multiplier, 0.5)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> IntervalFunction.ofExponentialRandomBackoff(100L, multiplier, 0.5, 1000L)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void shouldAcceptMultiplierBelowOne() {
+        assertThat(IntervalFunction.ofExponentialBackoff(1000, 0.5).apply(2)).isEqualTo(500);
+    }
+
+    @Test
+    void shouldRejectInvalidInitialIntervalOfCappedBackoffOnCreation() {
+        assertThatThrownBy(() -> IntervalFunction.ofExponentialBackoff(0, 2, 1000)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> IntervalFunction.ofExponentialRandomBackoff(0L, 2, 0.5, 1000L)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shouldRejectNaNRandomizationFactor() {
+        assertThatThrownBy(() -> IntervalFunction.ofRandomized(100, Double.NaN)).isInstanceOf(IllegalArgumentException.class);
+    }
 }

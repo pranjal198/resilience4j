@@ -23,6 +23,7 @@ import io.github.resilience4j.core.functions.CheckedConsumer;
 import io.github.resilience4j.core.functions.CheckedFunction;
 import io.github.resilience4j.core.functions.CheckedRunnable;
 import io.github.resilience4j.core.functions.CheckedSupplier;
+import io.github.resilience4j.core.lang.Nullable;
 import io.github.resilience4j.retry.event.*;
 import io.github.resilience4j.retry.internal.RetryImpl;
 
@@ -710,23 +711,36 @@ public interface Retry {
 
         @Override
         public void run() {
-            final CompletionStage<T> stage = supplier.get();
+            supplier.get().whenComplete(this::onAttemptComplete);
+        }
 
-            stage.whenComplete((result, throwable) -> {
-                try {
-                    if (throwable != null) {
-                        if (throwable instanceof Exception) {
-                            onError((Exception) throwable);
-                        } else {
-                            promise.completeExceptionally(throwable);
-                        }
+        /**
+         * Runs a scheduled attempt. Unlike the first attempt, there is no caller to throw to, so an
+         * exception thrown by the supplier is handled like a failed stage. Otherwise, the scheduler
+         * would swallow it and the promise would never complete.
+         */
+        private void runScheduledAttempt() {
+            try {
+                run();
+            } catch (Throwable throwable) {
+                onAttemptComplete(null, throwable);
+            }
+        }
+
+        private void onAttemptComplete(@Nullable T result, @Nullable Throwable throwable) {
+            try {
+                if (throwable != null) {
+                    if (throwable instanceof Exception) {
+                        onError((Exception) throwable);
                     } else {
-                        onResult(result);
+                        promise.completeExceptionally(throwable);
                     }
-                } catch (Throwable unknownTh) {
-                    promise.completeExceptionally(unknownTh);
+                } else {
+                    onResult(result);
                 }
-            });
+            } catch (Throwable unknownTh) {
+                promise.completeExceptionally(unknownTh);
+            }
         }
 
         private void onError(Exception t) {
@@ -735,7 +749,7 @@ public interface Retry {
             if (delay < 0) {
                 promise.completeExceptionally(t);
             } else {
-                scheduler.schedule(this, delay, TimeUnit.MILLISECONDS);
+                scheduler.schedule(this::runScheduledAttempt, delay, TimeUnit.MILLISECONDS);
             }
         }
 
@@ -750,7 +764,7 @@ public interface Retry {
                     promise.completeExceptionally(e);
                 }
             } else {
-                scheduler.schedule(this, delay, TimeUnit.MILLISECONDS);
+                scheduler.schedule(this::runScheduledAttempt, delay, TimeUnit.MILLISECONDS);
             }
         }
     }

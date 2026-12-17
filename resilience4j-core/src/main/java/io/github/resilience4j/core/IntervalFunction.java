@@ -95,12 +95,8 @@ public interface IntervalFunction extends Function<Integer, Long> {
 
     static IntervalFunction ofExponentialBackoff(long initialIntervalMillis, double multiplier, long maxIntervalMillis) {
         checkInterval(maxIntervalMillis);
-        return attempt -> {
-            checkAttempt(attempt);
-            final long interval = ofExponentialBackoff(initialIntervalMillis, multiplier)
-                .apply(attempt);
-            return Math.min(interval, maxIntervalMillis);
-        };
+        final IntervalFunction uncapped = ofExponentialBackoff(initialIntervalMillis, multiplier);
+        return attempt -> Math.min(uncapped.apply(attempt), maxIntervalMillis);
     }
 
     static IntervalFunction ofExponentialBackoff(Duration initialInterval, double multiplier, Duration maxInterval) {
@@ -108,6 +104,7 @@ public interface IntervalFunction extends Function<Integer, Long> {
     }
 
     static IntervalFunction ofExponentialBackoff(long initialIntervalMillis, double multiplier) {
+        checkMultiplier(multiplier);
         return of(initialIntervalMillis, x -> (long) (x * multiplier));
     }
 
@@ -134,13 +131,9 @@ public interface IntervalFunction extends Function<Integer, Long> {
         long maxIntervalMillis
     ) {
         checkInterval(maxIntervalMillis);
-        checkRandomizationFactor(randomizationFactor);
-        return attempt -> {
-            checkAttempt(attempt);
-            final long interval = ofExponentialRandomBackoff(initialIntervalMillis, multiplier, randomizationFactor)
-                .apply(attempt);
-            return Math.min(interval, maxIntervalMillis);
-        };
+        final IntervalFunction uncapped =
+            ofExponentialRandomBackoff(initialIntervalMillis, multiplier, randomizationFactor);
+        return attempt -> Math.min(uncapped.apply(attempt), maxIntervalMillis);
     }
 
     static IntervalFunction ofExponentialRandomBackoff(
@@ -148,14 +141,9 @@ public interface IntervalFunction extends Function<Integer, Long> {
         double multiplier,
         double randomizationFactor
     ) {
-        checkInterval(initialIntervalMillis);
         checkRandomizationFactor(randomizationFactor);
-        return attempt -> {
-            checkAttempt(attempt);
-            final long interval = of(initialIntervalMillis, x -> (long) (x * multiplier))
-                .apply(attempt);
-            return (long) randomize(interval, randomizationFactor);
-        };
+        final IntervalFunction backoff = ofExponentialBackoff(initialIntervalMillis, multiplier);
+        return attempt -> (long) randomize(backoff.apply(attempt), randomizationFactor);
     }
 
     static IntervalFunction ofExponentialRandomBackoff(
@@ -252,8 +240,17 @@ final class IntervalFunctionCompanion {
         }
     }
 
+    static void checkMultiplier(double multiplier) {
+        // negated so that NaN is rejected as well
+        if (!(multiplier > 0.0 && multiplier < Double.POSITIVE_INFINITY)) {
+            throw new IllegalArgumentException(
+                "Illegal argument multiplier: " + multiplier + " is not a finite value greater than 0");
+        }
+    }
+
     static void checkRandomizationFactor(double randomizationFactor) {
-        if (randomizationFactor < 0.0 || randomizationFactor > 1.0) {
+        // negated so that NaN is rejected as well
+        if (!(randomizationFactor >= 0.0 && randomizationFactor <= 1.0)) {
             throw new IllegalArgumentException(
                 "Illegal argument randomizationFactor: " + randomizationFactor);
         }

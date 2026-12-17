@@ -17,15 +17,19 @@
 package io.github.resilience4j.common.retry.configuration;
 
 import io.github.resilience4j.common.CompositeCustomizer;
+import io.github.resilience4j.core.IntervalBiFunction;
+import io.github.resilience4j.core.functions.Either;
 import io.github.resilience4j.retry.RetryConfig;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 class CommonRetryConfigurationPropertiesTest {
 
@@ -110,4 +114,120 @@ class CommonRetryConfigurationPropertiesTest {
         assertThat(retryConfig.getIntervalBiFunction()).isNotNull();
     }
 
+    @Test
+    void shouldCapExponentialBackoffWithoutMultiplier() {
+        assertThat(waits(null, exponential().setExponentialMaxWaitDuration(Duration.ofSeconds(2))))
+            .containsExactly(1000L, 1500L, 2000L, 2000L);
+    }
+
+    @Test
+    void shouldCapRandomizedExponentialBackoffWithoutFactor() {
+        assertThat(waits(null, exponential().setEnableRandomizedWait(true)
+            .setExponentialMaxWaitDuration(Duration.ofMillis(400))))
+            .containsOnly(400L);
+    }
+
+    @Test
+    void shouldUseDefaultWaitDurationForBackoff() {
+        assertThat(waits(null, properties().setEnableExponentialBackoff(true).setExponentialBackoffMultiplier(2.0)))
+            .containsExactly(500L, 1000L, 2000L, 4000L);
+    }
+
+    @Test
+    void shouldApplyBackoffToInheritedWaitDuration() {
+        assertThat(waits(properties().setWaitDuration(Duration.ofSeconds(1)),
+            properties().setEnableExponentialBackoff(true).setExponentialBackoffMultiplier(2.0)))
+            .containsExactly(1000L, 2000L, 4000L, 8000L);
+    }
+
+    @Test
+    void shouldDisableInheritedBackoff() {
+        assertThat(waits(exponential(), properties().setEnableExponentialBackoff(false)))
+            .containsOnly(1000L);
+    }
+
+    @Test
+    void shouldInheritFactorAndCapWhenOverridingWaitDuration() {
+        CommonRetryConfigurationProperties.InstanceProperties base = exponential()
+            .setExponentialBackoffMultiplier(2.0)
+            .setEnableRandomizedWait(true)
+            .setRandomizedWaitFactor(0.0)
+            .setExponentialMaxWaitDuration(Duration.ofSeconds(5));
+
+        assertThat(waits(base, properties().setWaitDuration(Duration.ofSeconds(2))))
+            .containsExactly(2000L, 4000L, 5000L, 5000L);
+    }
+
+    @Test
+    void shouldInheritWaitSettingsThroughSeveralConfigs() {
+        CommonRetryConfigurationProperties properties = new CommonRetryConfigurationProperties();
+        properties.getConfigs().put("default", exponential().setExponentialBackoffMultiplier(2.0));
+        properties.getConfigs().put("shared", properties().setExponentialMaxWaitDuration(Duration.ofSeconds(3)));
+        properties.getInstances().put("test", properties().setBaseConfig("shared").setWaitDuration(Duration.ofSeconds(2)));
+
+        assertThat(waits(properties)).containsExactly(2000L, 3000L, 3000L, 3000L);
+    }
+
+    @Test
+    void shouldKeepInheritedIntervalBiFunction() {
+        CommonRetryConfigurationProperties.InstanceProperties base = exponential();
+        base.setIntervalBiFunction(FixedIntervalBiFunction.class);
+        CommonRetryConfigurationProperties properties = new CommonRetryConfigurationProperties();
+        properties.getConfigs().put("default", base);
+        properties.getInstances().put("test", properties().setMaxAttempts(5));
+
+        // the first call merges the base properties into the instance, which must not change the result
+        assertThat(waits(properties)).containsOnly(42L);
+        assertThat(waits(properties)).containsOnly(42L);
+    }
+
+    @Test
+    void shouldRejectZeroWaitDurationWithCappedBackoff() {
+        CommonRetryConfigurationProperties.InstanceProperties instance = exponential()
+            .setWaitDuration(Duration.ZERO)
+            .setExponentialMaxWaitDuration(Duration.ofSeconds(2));
+
+        assertThatThrownBy(() -> waits(null, instance)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shouldRejectNonFiniteProperties() {
+        CommonRetryConfigurationProperties.InstanceProperties instance = properties();
+
+        assertThatThrownBy(() -> instance.setExponentialBackoffMultiplier(Double.NaN)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> instance.setExponentialBackoffMultiplier(Double.POSITIVE_INFINITY)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> instance.setRandomizedWaitFactor(Double.NaN)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static CommonRetryConfigurationProperties.InstanceProperties properties() {
+        return new CommonRetryConfigurationProperties.InstanceProperties();
+    }
+
+    private static CommonRetryConfigurationProperties.InstanceProperties exponential() {
+        return properties().setWaitDuration(Duration.ofSeconds(1)).setEnableExponentialBackoff(true);
+    }
+
+    private static List<Long> waits(CommonRetryConfigurationProperties.InstanceProperties base,
+        CommonRetryConfigurationProperties.InstanceProperties instance) {
+        CommonRetryConfigurationProperties properties = new CommonRetryConfigurationProperties();
+        if (base != null) {
+            properties.getConfigs().put("base", base);
+            instance.setBaseConfig("base");
+        }
+        properties.getInstances().put("test", instance);
+        return waits(properties);
+    }
+
+    private static List<Long> waits(CommonRetryConfigurationProperties properties) {
+        IntervalBiFunction<Object> interval = properties
+            .createRetryConfig("test", new CompositeCustomizer<>(List.of())).getIntervalBiFunction();
+        return IntStream.rangeClosed(1, 4).mapToObj(attempt -> interval.apply(attempt, null)).toList();
+    }
+
+    public static class FixedIntervalBiFunction implements IntervalBiFunction<Object> {
+        @Override
+        public Long apply(Integer attempt, Either<Throwable, Object> either) {
+            return 42L;
+        }
+    }
 }
